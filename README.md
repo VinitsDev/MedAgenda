@@ -122,7 +122,167 @@ flask --app run run --debug
 
 Acesse `http://127.0.0.1:5000`. Clientes se cadastram em **Criar conta**.
 
+8. (Opcional) Para testar com bastante informação, popule o banco com a massa de dados de teste. Veja a seção a seguir.
+
 > O arquivo `.env` guarda a chave secreta e a senha do banco. Ele está no `.gitignore` e **nunca** deve ser commitado.
+
+## Massa de dados para testes
+
+Para testar busca, filtro, ordenação, paginação e relacionamentos sem cadastrar tudo à mão, o projeto traz dois comandos de desenvolvimento, definidos em `app/seed.py`.
+
+> **Somente desenvolvimento.** O seed cria contas com senha conhecida e grava direto no banco. Nunca o execute em um ambiente de produção.
+
+### Comandos
+
+| Comando | O que faz |
+|---|---|
+| `flask --app run seed-dados` | Cria a massa de dados de teste |
+| `flask --app run seed-limpar` | Remove somente o que o seed criou (pede confirmação) |
+
+Pré-requisito: as migrações aplicadas (passo 5 de "Como rodar"). Não é preciso ter criado a recepcionista antes, porque o seed cria uma recepcionista de teste.
+
+### O que é criado
+
+| Tabela | Quantidade | Para testar |
+|---|---|---|
+| Especialidades | 12 (reaproveita as que já existem) | Filtro por especialidade |
+| Profissionais | 12, com 1 ou 2 especialidades cada | Relação N:N e busca por nome |
+| Pacientes | 60: 42 com conta de acesso e 18 sem | Busca por nome ou CPF, filtro "Com conta / Sem conta" |
+| Usuários | 43: 42 clientes e 1 recepcionista | Login e perfis |
+| Horários (disponibilidade) | cerca de 1.400 | Paginação, filtro por data e por profissional |
+| Agendamentos | cerca de 600, nos quatro status | Histórico, filtro por status e busca por paciente |
+
+No total são mais de 2.000 registros. Exemplo da saída de uma execução:
+
+```
+Massa de dados criada:
+  especialidades novas ...... 10 (de 12 usadas)
+  profissionais ............. 12 (15 vínculos com especialidades)
+  pacientes ................. 60 (42 com conta, 18 sem)
+  usuários .................. 43 (42 clientes + 1 recepcionista)
+  horários .................. 1392
+  agendamentos .............. 639
+      AGENDADO   245
+      CONCLUIDO  258
+      CANCELADO  82
+      REMARCADO  54
+  TOTAL de registros ........ 2171
+```
+
+**Detalhes de cada grupo de dados**
+
+- **Especialidades:** 12 nomes (Clínica Geral, Cardiologia, Dermatologia, Pediatria, Ortopedia, Ginecologia, Oftalmologia, Neurologia, Psiquiatria, Endocrinologia, Otorrinolaringologia e Urologia). Se um nome já existir no banco, ignorando maiúsculas, ele é reaproveitado em vez de duplicado. Por isso o número de especialidades *novas* varia.
+- **Profissionais:** registros `CRM-SP 900001` a `CRM-SP 900012`. Dois deles têm duas especialidades, e Clínica Geral e Ortopedia aparecem em mais de um profissional, o que permite testar o relacionamento N:N. Cada um tem uma escala própria (dias da semana, manhã das 08:00 às 12:00 ou tarde das 13:00 às 17:00) e uma duração de consulta de 20, 30 ou 60 minutos.
+- **Pacientes:** nomes combinando 24 primeiros nomes e 16 sobrenomes, com sobrenomes repetidos de propósito (por exemplo, buscar "Silva" devolve várias pessoas). Os CPFs têm **dígitos verificadores válidos** e começam com `999`. A data de nascimento fica entre 2 e 80 anos atrás, e cerca de 10% não têm telefone.
+- **Usuários:** os 42 primeiros pacientes têm conta de cliente, com e-mail no formato `nome.sobrenome.N@seed.medagenda.test`. Existe ainda a conta `recepcao@seed.medagenda.test`, com perfil de recepcionista.
+- **Horários:** de **14 dias antes a 21 dias depois** do dia em que o comando é executado, somente nos dias da escala de cada profissional. Os horários passados formam o histórico, e os futuros formam a agenda aberta.
+- **Agendamentos:** metade a dois terços dos horários passados e cerca de um terço dos futuros recebem agendamento. Os status seguem proporções realistas: nos horários passados predominam os concluídos, e nos futuros predominam os agendados. Há cancelamentos, remarcações e horários cancelados que foram reaproveitados por outro paciente.
+
+### Credenciais de teste
+
+Todas as contas criadas pelo seed usam a senha **`senha12345`**.
+
+- **Recepção:** `recepcao@seed.medagenda.test`
+- **Clientes:** a tela de Pacientes não mostra o e-mail, então liste alguns pelo banco (pgAdmin, Query Tool no banco `medagenda`):
+
+```sql
+SELECT u.email, p.nome
+FROM usuario u
+JOIN paciente p ON p.usuario_id = u.id
+WHERE u.email LIKE '%@seed.medagenda.test'
+ORDER BY u.email
+LIMIT 10;
+```
+
+### Regras que a massa respeita
+
+Mesmo gravando fora dos services, o seed gera dados coerentes com as regras do sistema:
+
+- No máximo um agendamento ativo (`AGENDADO` ou `CONCLUIDO`) por horário.
+- Todo horário com agendamento ativo está `OCUPADO`. Os demais ficam `DISPONIVEL`.
+- Nenhum paciente tem dois agendamentos ativos sobrepostos no mesmo dia, nem com médicos diferentes.
+- Todo agendamento `REMARCADO` tem um novo agendamento do mesmo paciente com o mesmo profissional, em horário posterior.
+- A data de criação de cada agendamento é anterior ao horário e nunca está no futuro.
+
+### Como o seed identifica o que criou
+
+Como o sistema não tem exclusão pela interface, o seed marca tudo o que cria:
+
+| Dado | Marcador |
+|---|---|
+| Usuários | e-mail terminando em `@seed.medagenda.test` |
+| Pacientes | CPF começando em `999` |
+| Profissionais | registro começando em `CRM-SP 90` |
+| Horários e agendamentos | pertencem a profissionais ou pacientes marcados |
+
+### Removendo e recriando
+
+```powershell
+flask --app run seed-limpar
+```
+
+O comando pede confirmação e remove, nesta ordem: agendamentos, horários, vínculos profissional-especialidade, profissionais, pacientes e usuários do seed. Ele mostra quantos registros removeu de cada tipo.
+
+- **As especialidades não são removidas**, porque podem estar em uso por cadastros reais.
+- Agendamentos que você tenha criado à mão em **horários do seed** também são removidos, porque o horário deixa de existir.
+- Rodar `seed-dados` com a massa já criada é bloqueado, com a orientação de rodar `seed-limpar` antes.
+
+### Conferindo a massa no banco
+
+Cada consulta abaixo deve devolver o resultado indicado. Se não bater, há um problema nos dados.
+
+Distribuição dos agendamentos por status:
+
+```sql
+SELECT status, COUNT(*) FROM agendamento GROUP BY status ORDER BY 2 DESC;
+```
+
+Horário `OCUPADO` sem agendamento ativo (esperado: `0`):
+
+```sql
+SELECT COUNT(*) FROM disponibilidade d
+WHERE d.status = 'OCUPADO'
+  AND NOT EXISTS (SELECT 1 FROM agendamento a
+                  WHERE a.disponibilidade_id = d.id AND a.status IN ('AGENDADO','CONCLUIDO'));
+```
+
+Agendamento ativo em horário que não está `OCUPADO` (esperado: `0`):
+
+```sql
+SELECT COUNT(*) FROM agendamento a
+JOIN disponibilidade d ON d.id = a.disponibilidade_id
+WHERE a.status IN ('AGENDADO','CONCLUIDO') AND d.status <> 'OCUPADO';
+```
+
+Paciente com agendamentos ativos sobrepostos no mesmo dia (esperado: nenhuma linha):
+
+```sql
+SELECT a1.id, a2.id, a1.paciente_id
+FROM agendamento a1
+JOIN agendamento a2 ON a2.paciente_id = a1.paciente_id AND a2.id > a1.id
+JOIN disponibilidade d1 ON d1.id = a1.disponibilidade_id
+JOIN disponibilidade d2 ON d2.id = a2.disponibilidade_id
+WHERE a1.status IN ('AGENDADO','CONCLUIDO') AND a2.status IN ('AGENDADO','CONCLUIDO')
+  AND d1.data = d2.data AND d1.hora_inicio < d2.hora_fim AND d1.hora_fim > d2.hora_inicio;
+```
+
+### Roteiro de testes com a massa
+
+Com o servidor rodando:
+
+1. **Pesquisa (recepção):** em **Pacientes**, busque `Silva` (vários resultados, em mais de uma página) e `999` (pacientes do seed pelo início do CPF).
+2. **Filtro por status (recepção):** em **Agendamentos**, filtre por **Remarcado** e **Cancelado**, e combine com a busca pelo nome de um paciente.
+3. **Filtro e paginação (qualquer perfil):** em **Horários**, filtre por uma especialidade com mais de um profissional (Clínica Geral ou Ortopedia) e por uma data de dia útil. Use **Próxima** e confira se os filtros ficam na URL.
+4. **Relacionamento:** confira em **Profissionais** os médicos com duas especialidades e a página de detalhe de cada um.
+5. **Perfil cliente:** entre com um e-mail da consulta acima, em uma janela anônima, e veja **Meus agendamentos** com vários status. Tente abrir `/pacientes/` e confira o erro 403.
+6. **Histórico:** abra o detalhe de um agendamento concluído e de um remarcado, e confira que os botões de ação só aparecem nos agendados.
+
+### Limitações da massa de dados
+
+- **Não passa pelos services.** O seed grava direto nos models, porque precisa de datas no passado, que o sistema não deixa criar de propósito. Por isso ele não exercita as validações dos services, e a coerência dos dados é garantida pelo próprio script.
+- **As datas são relativas ao dia da execução.** A sequência aleatória é fixa (mesma semente), mas os números de cada status podem variar um pouco conforme o dia, porque a divisão entre horários passados e futuros muda.
+- **A senha é única e conhecida.** Serve só para desenvolvimento.
+- Os CPFs do seed são válidos, mas cadastros antigos de teste feitos à mão podem ter CPF inválido. Isso passa a importar no dia em que o dígito verificador for validado no sistema.
 
 ## Estrutura do projeto
 
@@ -133,6 +293,7 @@ MedAgenda/
     extensions.py       db, migrate, login_manager, csrf
     decorators.py       recepcionista_required
     commands.py         comando criar-recepcionista
+    seed.py             comandos seed-dados e seed-limpar (massa de dados de teste)
     formatadores.py     formatação de CPF, telefone e data
     erros_http.py       páginas de erro 400, 403 e 404
     models/             usuario, paciente, especialidade, profissional,
