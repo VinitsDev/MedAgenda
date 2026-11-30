@@ -27,6 +27,7 @@ def create_app():
     from app.routes.agendamentos import agendamentos_bp
     from app.commands import registrar_comandos
     from app.erros_http import registrar_erros
+    from app.seed import registrar_seed
 
     app.add_template_filter(formatar_cpf, "cpf")
     app.add_template_filter(formatar_telefone, "telefone")
@@ -41,5 +42,6 @@ def create_app():
     app.register_blueprint(agendamentos_bp)
     registrar_comandos(app)
     registrar_erros(app)
+    registrar_seed(app)
 
     return app
